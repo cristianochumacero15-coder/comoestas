@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Un papelito para Brenda</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; height: 100svh; overflow: hidden; background: #2f6f73; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; cursor: pointer; touch-action: manipulation; }
+  #ayuda {
+    position: fixed; left: 0; right: 0; bottom: 5%; text-align: center;
+    font: 19px Georgia, serif; color: #fff8e8; pointer-events: none;
+  }
+  #botones {
+    position: fixed; left: 0; right: 0; bottom: 2.5%;
+    display: flex; gap: 10px; justify-content: center;
+    opacity: 0; visibility: hidden; transition: opacity .6s;
+  }
+  #botones.visible { opacity: 1; visibility: visible; }
+  button {
+    font: 16px Georgia, serif; color: #fff8e8; background: #0004;
+    border: 1px solid #fff8e877; border-radius: 22px; padding: 10px 18px; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="lienzo"></canvas>
+<p id="ayuda">Toca el papelito</p>
+<div id="botones">
+  <button id="arrugar">Arrugar otra vez</button>
+  <button id="sonido">Silenciar</button>
+</div>
+
+<script>
+  // ================= CAMBIA ESTO A TU GUSTO =================
+  const frase = "Eres todo lo que quiero en mi vida";
+  const EL   = { ropa: "#25222b", pantalon: "#454756", piel: "#e8b893", pelo: "#2a1d1e", zapato: "#17151b" };
+  const ELLA = { ropa: "#f58fb8", borde: "#e0558f", piel: "#cf9569", pelo: "#3b221b", zapato: "#e0558f" };
+  // ==========================================================
+
+  const TINTA = "#2b2038", PI2 = Math.PI * 2;
+  const AN = 600, AL = 800, PISO = 712;    // tamaño del papel y altura del piso
+  const azar = (a, b) => a + Math.random() * (b - a);
+  const limitar = (n, a = 0, b = 1) => Math.min(Math.max(n, a), b);
+  const suave = t => t * t * (3 - 2 * t);
+  const mezcla = (a, b, t) => a + (b - a) * t;
+  // Sube de 0 a 1 en "a", se queda, y baja en "b"
+  const tramo = (t, a, b, f = 0.8) => suave(limitar((t - a) / f)) * suave(limitar((b - t) / f));
+
+  // ---------- 1. EL DIBUJO ----------
+  const hoja = document.createElement("canvas");
+  hoja.width = AN; hoja.height = AL;
+  const h = hoja.getContext("2d");
+
+  function trazo(color, grosor = 6) {
+    h.strokeStyle = TINTA; h.lineWidth = grosor;
+    if (color) { h.fillStyle = color; h.fill(); }
+    if (grosor) h.stroke();
+  }
+  function circulo(x, y, r, color, grosor = 6) {
+    h.beginPath(); h.arc(x, y, r, 0, PI2); trazo(color, grosor);
+  }
+  function formaCorazon(c, x, y, t) {
+    c.beginPath();
+    c.moveTo(x, y + t);
+    c.bezierCurveTo(x - t * 1.5, y, x - t, y - t * 1.1, x, y - t * 0.4);
+    c.bezierCurveTo(x + t, y - t * 1.1, x + t * 1.5, y, x, y + t);
+    c.closePath();
+  }
+  function formaEstrella(c, x, y, r, giro = 0) {
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = giro - Math.PI / 2 + i * Math.PI / 5, k = i % 2 ? r * 0.45 : r;
+      c.lineTo(x + Math.cos(a) * k, y + Math.sin(a) * k);
+    }
+    c.closePath();
+  }
+  // Brazo o pierna: una línea gruesa de tinta con otra de color encima
+  function extremidad(a, codo, b, color, w = 15) {
+    for (const [col, g] of [[TINTA, w + 10], [color, w]]) {
+      h.beginPath(); h.moveTo(a.x, a.y); h.quadraticCurveTo(codo.x, codo.y, b.x, b.y);
+      h.strokeStyle = col; h.lineWidth = g; h.stroke();
+    }
+  }
+  function brazo(a, codo, b, manga, piel) {
+    extremidad(a, codo, b, piel, 13);
+    const m = { x: mezcla(a.x, codo.x, 0.6), y: mezcla(a.y, codo.y, 0.6) };
+    extremidad(a, m, m, manga, 17);
+    circulo(b.x, b.y, 11, piel, 5);
+  }
+  // Pasa un punto del cuerpo del personaje a la hoja
+  function punto(p, lx, ly) {
+    const x = lx * p.sx, y = ly * p.sy, c = Math.cos(p.giro), s = Math.sin(p.giro);
+    return { x: p.x + x * c - y * s, y: p.y + x * s + y * c };
+  }
+  function enCuerpo(p, dibujar) {
+    h.save(); h.translate(p.x, p.y); h.rotate(p.giro); h.scale(p.sx, p.sy); dibujar(); h.restore();
+  }
+
+  function cara(y, sep, p) {
+    for (const lado of [-1, 1]) {
+      const x = lado * sep;
+      h.strokeStyle = TINTA; h.lineWidth = 5.5;
+      if (p.feliz > 0.5) {                 // ojitos cerrados de felicidad
+        h.beginPath(); h.arc(x, y + 5, 10, Math.PI * 1.12, Math.PI * 1.88); h.stroke();
+      } else if (p.parpadeo) {
+        h.beginPath(); h.moveTo(x - 8, y); h.lineTo(x + 8, y); h.stroke();
+      } else {
+        circulo(x, y, 8, TINTA, 0);
+        circulo(x + 2.5, y - 3, 2.8, "#fff", 0);
+      }
+      h.globalAlpha = 0.35 + p.feliz * 0.35;
+      circulo(lado * (sep + 18), y + 20, 11, "#f0616d", 0);
+      h.globalAlpha = 1;
+    }
+    h.beginPath();
+    if (p.risa > 0.3) {                    // boca abierta de risa
+      h.arc(0, y + 20, 17, 0, Math.PI); h.closePath(); trazo("#c23b50", 5);
+    } else {
+      h.arc(0, y + 10, 24, Math.PI * 0.2, Math.PI * 0.8);
+      h.strokeStyle = TINTA; h.lineWidth = 5.5; h.stroke();
+    }
+  }
+
+  function pierna(p, x, color, zapato, lado, encoge) {
+    const a = punto(p, x, -125), b = punto(p, x + lado * encoge * 14, -10 - encoge * 10);
+    extremidad(a, punto(p, x + lado * encoge * 26, -70), b, color, 17);
+    h.beginPath(); h.ellipse(b.x + lado * 6, b.y + 5, 17, 9, p.giro, 0, PI2); trazo(zapato, 5);
+  }
+
+  function cuerpoEl(p) {
+    pierna(p, -19, EL.pantalon, EL.zapato, -1, p.aire);
+    pierna(p, 19, EL.pantalon, EL.zapato, 1, p.aire);
+    enCuerpo(p, () => {
+      h.beginPath(); h.rect(-15, -292, 30, 40); trazo(EL.piel);   // cuello
+      h.beginPath();
+      h.moveTo(-50, -245); h.quadraticCurveTo(0, -276, 50, -245);
+      h.lineTo(40, -112); h.lineTo(-40, -112); h.closePath(); trazo(EL.ropa);
+      formaCorazon(h, 20, -212, 11); trazo("#f0616d", 0);
+      // Pliegues claritos para que el negro no quede plano
+      h.strokeStyle = "#5b5666"; h.lineWidth = 3.5;
+      h.beginPath(); h.moveTo(-26, -128); h.quadraticCurveTo(-20, -146, -28, -166);
+      h.moveTo(16, -126); h.lineTo(20, -146); h.stroke();
+      // Cabeza
+      circulo(-66, -340, 11, EL.piel); circulo(66, -340, 11, EL.piel);
+      circulo(0, -345, 66, EL.piel);
+      h.beginPath();
+      h.moveTo(-68, -350);
+      h.bezierCurveTo(-82, -432, -30, -430, 0, -430);
+      h.bezierCurveTo(36, -430, 80, -426, 68, -350);
+      h.quadraticCurveTo(54, -386, 18, -382); h.quadraticCurveTo(-26, -374, -44, -388);
+      h.quadraticCurveTo(-60, -376, -68, -350); h.closePath(); trazo(EL.pelo);
+      cara(-338, 25, p);
+    });
+  }
+
+  function peloAtras(p) {
+    enCuerpo(p, () => {
+      const v = p.pelo;
+      h.beginPath();
+      h.moveTo(-66, -330);
+      h.bezierCurveTo(-76, -425, 76, -425, 66, -330);
+      h.bezierCurveTo(70, -260, 74 + v, -200, 70 + v * 1.6, -122);
+      h.quadraticCurveTo(48 + v * 1.6, -106, 34 + v * 1.5, -120);
+      h.lineTo(-34 + v * 1.5, -120);
+      h.quadraticCurveTo(-48 + v * 1.6, -106, -70 + v * 1.6, -122);
+      h.bezierCurveTo(-74 + v, -200, -70, -260, -66, -330);
+      h.closePath(); trazo(ELLA.pelo);
+    });
+  }
+  function cuerpoElla(p) {
+    pierna(p, -17, ELLA.piel, ELLA.zapato, -1, p.aire);
+    pierna(p, 17, ELLA.piel, ELLA.zapato, 1, p.aire);
+    enCuerpo(p, () => {
+      const v = p.pelo * 0.6;
+      h.beginPath();
+      h.moveTo(-38, -236); h.quadraticCurveTo(0, -260, 38, -236);
+      h.lineTo(32, -178);
+      h.quadraticCurveTo(56, -130, 70 + v, -82);
+      h.quadraticCurveTo(35 + v, -64, v, -76); h.quadraticCurveTo(-35 + v, -64, -70 + v, -82);
+      h.quadraticCurveTo(-56, -130, -32, -178); h.closePath(); trazo(ELLA.ropa);
+      h.strokeStyle = ELLA.borde; h.lineWidth = 7;
+      h.beginPath(); h.moveTo(-30, -178); h.quadraticCurveTo(0, -168, 30, -178); h.stroke();
+      for (const [x, y] of [[-34, -108], [0, -122], [34, -108], [-14, -146], [16, -148]])
+        circulo(x + v * 0.6, y, 4.5, "#fff", 0);
+      // Cabeza
+      circulo(0, -328, 60, ELLA.piel);
+      // Mechones largos por delante
+      for (const l of [-1, 1]) {
+        h.beginPath();
+        h.moveTo(l * 52, -368);
+        h.bezierCurveTo(l * 80, -320, l * 60, -260, l * 56 + p.pelo, -168);
+        h.quadraticCurveTo(l * 44 + p.pelo, -152, l * 36 + p.pelo, -170);
+        h.bezierCurveTo(l * 38, -240, l * 62, -290, l * 46, -350);
+        h.closePath(); trazo(ELLA.pelo, 5);
+      }
+      h.beginPath();
+      h.moveTo(-62, -330); h.bezierCurveTo(-66, -412, 66, -412, 62, -330);
+      h.quadraticCurveTo(48, -372, 8, -378); h.quadraticCurveTo(-46, -370, -62, -330);
+      h.closePath(); trazo(ELLA.pelo);
+      h.strokeStyle = "#8a5a45"; h.lineWidth = 4;
+      h.beginPath(); h.arc(0, -334, 50, -2.3, -1.75); h.stroke();
+      cara(-322, 23, p);
+    });
+  }
+
+  const flores = [45, 105, 300, 495, 548].map((x, i) => ({
+    x, alto: [40, 26, 22, 30, 44][i], color: ["#f0616d", "#ffd05c", "#f58fb8", "#ffd05c", "#f0616d"][i], fase: i * 1.3
+  }));
+  const estrellas = Array.from({ length: 26 }, () => ({ x: azar(25, 575), y: azar(25, 280), r: azar(4, 10), f: azar(0, 6) }));
+
+  // Momento de la historia: se repite cada 17 segundos
+  const VUELTA = 17;
+  let noche = 0, brinco = 0;
+
+  function dibujar(T) {
+    const c = T % VUELTA;
+    const saluda = tramo(c, 0.2, 9.6), salta = tramo(c, 2.6, 6.2, 0.5);
+    const baila = tramo(c, 6.2, 9.8), abraza = tramo(c, 10.3, 15.8, 1.1);
+    noche = tramo(c, 9.6, 16.4, 1.6);
+    const parpadeo = T % 3.1 > 2.95;
+
+    h.lineCap = h.lineJoin = "round";
+    h.globalAlpha = 1;
+    h.fillStyle = "#fffaf0"; h.fillRect(0, 0, AN, AL);
+
+    // Cielo de noche
+    h.globalAlpha = noche * 0.85; h.fillStyle = "#5a62ad"; h.fillRect(0, 0, AN, AL);
+    for (const e of estrellas) {
+      h.globalAlpha = noche * (0.55 + 0.45 * Math.sin(T * 3 + e.f));
+      formaEstrella(h, e.x, e.y, e.r, Math.sin(T + e.f) * 0.4); h.fillStyle = "#ffe9a3"; h.fill();
+    }
+    const fug = (c - 12.4) / 1.1;          // estrella fugaz
+    if (fug > 0 && fug < 1) {
+      const x = 560 - fug * 480, y = 40 + fug * 130;
+      h.globalAlpha = Math.sin(fug * Math.PI); h.strokeStyle = "#fff6d0"; h.lineWidth = 6;
+      h.beginPath(); h.moveTo(x, y); h.lineTo(x + 85, y - 23); h.stroke();
+    }
+    h.globalAlpha = 1;
+
+    // Sol que gira y luna que baja
+    const ys = 105 - noche * 230;
+    h.strokeStyle = TINTA; h.lineWidth = 6;
+    for (let i = 0; i < 8; i++) {
+      const a = T * 0.6 + i * Math.PI / 4, r = 58 + Math.sin(T * 4 + i) * 4;
+      h.beginPath(); h.moveTo(95 + Math.cos(a) * 48, ys + Math.sin(a) * 48);
+      h.lineTo(95 + Math.cos(a) * (r + 10), ys + Math.sin(a) * (r + 10)); h.stroke();
+    }
+    circulo(95, ys, 36, "#ffd05c");
+    const yl = -110 + noche * 215;
+    circulo(500, yl, 46, "#fff1c4");
+    circulo(486, yl - 12, 9, "#ecd79a", 0); circulo(516, yl + 14, 7, "#ecd79a", 0);
+
+    // Corazón que late
+    const late = 1 + 0.12 * Math.pow(Math.abs(Math.sin(T * 2.6)), 6) + abraza * 0.35;
+    formaCorazon(h, 300, 205 - abraza * 12, 34 * late); trazo("#f0616d");
+
+    // Piso y flores que crecen
+    h.beginPath(); h.moveTo(28, PISO + 8);
+    h.bezierCurveTo(180, PISO - 2, 380, PISO + 14, 572, PISO + 4);
+    h.strokeStyle = TINTA; h.lineWidth = 6; h.stroke();
+    flores.forEach((f, i) => {
+      const g = suave(limitar((T - 0.4 - i * 0.25) / 0.9));
+      if (g <= 0) return;
+      const x = f.x + Math.sin(T * 2 + f.fase) * 6, y = PISO + 4 - f.alto * g;
+      h.beginPath(); h.moveTo(f.x, PISO + 4); h.quadraticCurveTo(f.x, y + 12, x, y);
+      h.strokeStyle = "#4d8a5b"; h.lineWidth = 6; h.stroke();
+      for (let k = 0; k < 5; k++) {
+        const a = k * PI2 / 5 + T * 0.5;
+        circulo(x + Math.cos(a) * 9 * g, y + Math.sin(a) * 9 * g, 7 * g, f.color, 2.5);
+      }
+      circulo(x, y, 6 * g, "#fffaf0", 2.5);
+    });
+
+    // Personajes
+    const personaje = (lado, desfase) => {
+      const s = Math.abs(Math.sin((c - desfase) * 4.4));
+      const alto = s * 52 * salta + brinco * 62;
+      const pisa = salta * Math.pow(1 - s, 4) * 0.09;
+      const respira = Math.sin(T * 2.4 + desfase * 5) * 0.008;
+      return {
+        x: 300 + lado * mezcla(98, 74, abraza) + Math.sin(c * 3.4) * 16 * baila,
+        y: PISO - 2 - alto - Math.abs(Math.sin(c * 3.4)) * 10 * baila,
+        giro: Math.sin(c * 3.4) * 0.09 * baila - lado * 0.03 * abraza + Math.sin(T * 1.5) * 0.012,
+        sx: 1 + pisa, sy: 1 - pisa + respira,
+        aire: limitar(alto / 52), feliz: Math.max(abraza, brinco > 0.1 ? 1 : 0),
+        risa: Math.max(salta, baila * 0.6) * (1 - abraza), parpadeo,
+        pelo: Math.sin(T * 2.2) * 5 + Math.sin(c * 3.4 - 0.9) * 16 * baila + Math.sin(c * 8.8) * 7 * salta
+      };
+    };
+    const el = personaje(-1, 0), ella = personaje(1, 0.12);
+
+    peloAtras(ella);
+
+    // Brazos de adentro: van de la mano, y en el abrazo quedan por detrás
+    const he = punto(el, 42, -232), ha = punto(ella, -34, -224);
+    const manos = { x: (el.x + ella.x) / 2, y: (el.y + ella.y) / 2 - 150 - baila * 14 * Math.sin(c * 6.8) };
+    brazo(he, { x: he.x + 22, y: he.y + 38 }, { x: manos.x - 6, y: manos.y }, EL.ropa, EL.piel);
+    brazo(ha, { x: ha.x - 20, y: ha.y + 38 }, { x: manos.x + 6, y: manos.y }, ELLA.ropa, ELLA.piel);
+
+    cuerpoEl(el);
+    cuerpoElla(ella);
+
+    // Brazos de afuera: saludan, y después abrazan
+    const afuera = (p, otro, lado, hombroX, hombroY, manga, piel, fase) => {
+      const a = punto(p, lado * hombroX, hombroY);
+      const ola = -Math.PI / 2 + lado * (0.62 + Math.sin(T * 9 + fase) * 0.26);
+      const arriba = Math.max(saluda, brinco);
+      const angulo = mezcla(Math.PI / 2 - lado * 0.35, ola, arriba);
+      const libre = { x: a.x + Math.cos(angulo) * 92, y: a.y + Math.sin(angulo) * 92 };
+      const abrazo = punto(otro, -lado * -8, -196 + lado * 14);
+      const b = { x: mezcla(libre.x, abrazo.x, abraza), y: mezcla(libre.y, abrazo.y, abraza) };
+      const codo = {
+        x: mezcla(a.x + lado * 30, (a.x + b.x) / 2, abraza),
+        y: mezcla(a.y + 14, a.y + 62, abraza)
+      };
+      brazo(a, codo, b, manga, piel);
+    };
+    afuera(el, ella, -1, 44, -232, EL.ropa, EL.piel, 0);
+    afuera(ella, el, 1, 35, -224, ELLA.ropa, ELLA.piel, 1.5);
+
+    // Mariposa
+    const mx = 300 + Math.sin(T * 0.7) * 235, my = 150 + Math.sin(T * 1.7) * 60, al = 0.35 + 0.65 * Math.abs(Math.sin(T * 12));
+    h.save(); h.globalAlpha = limitar(T - 1) * (1 - noche); h.translate(mx, my); h.rotate(Math.cos(T * 0.7) * 0.4);
+    for (const l of [-1, 1]) {
+      h.beginPath(); h.ellipse(l * 11 * al, -6, 11 * al, 13, l * 0.4, 0, PI2); trazo("#9a7fd6", 4);
+      h.beginPath(); h.ellipse(l * 8 * al, 9, 8 * al, 9, -l * 0.4, 0, PI2); trazo("#c3aef0", 4);
+    }
+    h.beginPath(); h.moveTo(0, -12); h.lineTo(0, 14); h.strokeStyle = TINTA; h.lineWidth = 5; h.stroke();
+    h.restore();
+
+    // La frase se escribe sola
+    let letra = 41;
+    do { h.font = `italic ${--letra}px Georgia, serif`; } while (h.measureText(frase).width > 530 && letra > 14);
+    const ancho = h.measureText(frase).width;
+    h.textAlign = "left";
+    h.fillStyle = `rgb(${mezcla(43, 255, noche)},${mezcla(32, 246, noche)},${mezcla(56, 214, noche)})`;
+    h.fillText(frase.slice(0, Math.floor(limitar((T - 0.8) / 2.6) * frase.length)), (AN - ancho) / 2, 772);
+  }
+
+  // ---------- 2. LA MALLA: el papel dividido en triángulos ----------
+  const COLS = 12, FILAS = 16, RADIO = 150;
+  const puntos = [], triangulos = [];
+  for (let f = 0; f <= FILAS; f++) for (let k = 0; k <= COLS; k++) {
+    const u = k / COLS, v = f / FILAS, r = RADIO * azar(0.72, 1.08);
+    const lon = (u - 0.5) * PI2 + azar(-0.2, 0.2), lat = (v - 0.5) * Math.PI;
+    puntos.push({
+      u: u * AN, v: v * AL,
+      px: (u - 0.5) * AN, py: (v - 0.5) * AL, pz: azar(-5, 5),      // estirado
+      bx: Math.sin(lon) * Math.cos(lat) * r, by: Math.sin(lat) * r, // hecho bolita
+      bz: -Math.cos(lon) * Math.cos(lat) * r,
+      retraso: azar(0, 0.22), x: 0, y: 0, z: 0
+    });
+  }
+  for (let f = 0; f < FILAS; f++) for (let k = 0; k < COLS; k++) {
+    const a = f * (COLS + 1) + k, b = a + 1, d = a + COLS + 1, e = d + 1;
+    if ((f + k) % 2) triangulos.push([a, b, d], [b, e, d]);
+    else triangulos.push([a, b, e], [a, e, d]);
+  }
+
+  const lienzo = document.getElementById("lienzo"), ctx = lienzo.getContext("2d");
+  let ancho, alto, escala, avance = 0;
+  function medir() {
+    const d = Math.min(window.devicePixelRatio || 1, 2);
+    ancho = innerWidth; alto = innerHeight;
+    lienzo.width = ancho * d; lienzo.height = alto * d;
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    escala = Math.min(ancho * 0.92 / AN, alto * 0.82 / AL);
+  }
+
+  function pintarPapel(s) {
+    const n = noche * avance;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = `rgb(${mezcla(47, 24, n)},${mezcla(111, 26, n)},${mezcla(115, 66, n)})`;
+    ctx.fillRect(0, 0, ancho, alto);
+
+    const cx = ancho / 2, cy = alto * 0.46, cerrado = 1 - avance;
+    const giro = cerrado * (0.35 + Math.sin(s * 9) * 0.09) + avance * Math.sin(s * 0.9) * 0.012;
+    const bote = cerrado * Math.abs(Math.sin(s * 4.5)) * 16;
+    const cos = Math.cos(giro), sen = Math.sin(giro);
+
+    ctx.fillStyle = "#06202233";           // sombra
+    const sw = mezcla(RADIO, AN / 2, avance) * escala, sh = mezcla(RADIO, AL / 2, avance) * escala;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      if (avance > 0.6) ctx.rect(cx - sw + 2, cy - sh + 6, sw * 2 + i * 3, sh * 2 + i * 4);
+      else ctx.ellipse(cx + 8, cy + 20, sw + i * 5, sh + i * 5, 0, 0, PI2);
+      ctx.fill();
+    }
+
+    for (const p of puntos) {
+      const t = suave(limitar((avance - p.retraso) / 0.78));
+      const onda = Math.sin(p.u * 0.009 + p.v * 0.006 + s * 1.8) * 9;
+      const x = mezcla(p.bx, p.px, t), y = mezcla(p.by, p.py, t);
+      p.z = mezcla(p.bz, p.pz + onda, t);
+      const lejos = 1 + p.z / 1400;
+      p.x = cx + (x * cos - y * sen) * escala * lejos;
+      p.y = cy - bote + (x * sen + y * cos) * escala * lejos;
+    }
+    triangulos
+      .map(t => [t, puntos[t[0]].z + puntos[t[1]].z + puntos[t[2]].z])
+      .sort((a, b) => a[1] - b[1])
+      .forEach(([t]) => triangulo(puntos[t[0]], puntos[t[1]], puntos[t[2]]));
+  }
+
+  function triangulo(a, b, c) {
+    const x1 = b.x - a.x, y1 = b.y - a.y, z1 = (b.z - a.z) * escala;
+    const x2 = c.x - a.x, y2 = c.y - a.y, z2 = (c.z - a.z) * escala;
+    const area = x1 * y2 - x2 * y1;        // el signo dice qué cara del papel se ve
+    if (Math.abs(area) < 0.01) return;
+    const mx = (a.x + b.x + c.x) / 3, my = (a.y + b.y + c.y) / 3;
+    ctx.beginPath();
+    for (const p of [a, b, c]) {
+      const dx = p.x - mx, dy = p.y - my, l = Math.hypot(dx, dy) || 1;
+      ctx.lineTo(p.x + dx / l * 0.9, p.y + dy / l * 0.9);
+    }
+    ctx.closePath();
+    if (area > 0) {
+      const u1 = b.u - a.u, v1 = b.v - a.v, u2 = c.u - a.u, v2 = c.v - a.v, det = u1 * v2 - u2 * v1;
+      const m11 = (x1 * v2 - x2 * v1) / det, m12 = (y1 * v2 - y2 * v1) / det;
+      const m21 = (x2 * u1 - x1 * u2) / det, m22 = (y2 * u1 - y1 * u2) / det;
+      ctx.save(); ctx.clip();
+      ctx.transform(m11, m12, m21, m22, a.x - m11 * a.u - m21 * a.v, a.y - m12 * a.u - m22 * a.v);
+      ctx.drawImage(hoja, 0, 0); ctx.restore();
+    } else { ctx.fillStyle = "#f4ecdc"; ctx.fill(); }
+
+    const nx = y1 * z2 - z1 * y2, ny = z1 * x2 - x1 * z2;
+    const luz = (nx * -0.45 + ny * -0.6 + area * 0.66) * Math.sign(area) / Math.hypot(nx, ny, area);
+    ctx.fillStyle = `rgba(60,45,70,${limitar((0.7 - luz) * 0.5, 0, 0.5)})`;
+    ctx.fill();
+  }
+
+  // ---------- 3. CORAZONES Y CONFETI QUE SALEN DEL PAPEL ----------
+  let particulas = [];
+  const COLORES = ["#f0616d", "#f58fb8", "#ffd05c", "#9a7fd6", "#7fd1c0"];
+  function lanzar(n, x, y, fuerza, soloCorazones) {
+    for (let i = 0; i < n; i++) {
+      const a = azar(-Math.PI, 0), v = azar(0.3, 1) * fuerza;
+      particulas.push({
+        x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - fuerza * 0.3,
+        t: azar(6, 13), giro: azar(0, 6), vg: azar(-5, 5), vida: azar(1.8, 3.2),
+        tipo: soloCorazones ? 0 : Math.floor(azar(0, 3)),
+        color: soloCorazones ? COLORES[i % 2] : COLORES[i % 5]
+      });
+    }
+  }
+  function pintarParticulas(dt) {
+    particulas = particulas.filter(p => (p.vida -= dt) > 0);
+    for (const p of particulas) {
+      p.vy += 260 * dt; p.vx *= 1 - dt; p.vy *= 1 - 1.2 * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.giro += p.vg * dt;
+      ctx.save();
+      ctx.globalAlpha = limitar(p.vida); ctx.fillStyle = p.color;
+      ctx.translate(p.x, p.y); ctx.rotate(p.tipo ? p.giro : Math.sin(p.giro) * 0.4);
+      if (p.tipo === 0) { formaCorazon(ctx, 0, 0, p.t); ctx.fill(); }
+      else if (p.tipo === 1) { formaEstrella(ctx, 0, 0, p.t); ctx.fill(); }
+      else ctx.fillRect(-p.t / 2, -p.t / 4, p.t, p.t / 2);
+      ctx.restore();
+    }
+  }
+
+  // ---------- 4. SONIDO: papel arrugándose y cajita musical ----------
+  let audio = null, salida = null, mudo = false, nota = 0;
+  function prepararAudio() {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return;
+    if (!audio) {
+      audio = new Audio(); salida = audio.createGain();
+      salida.gain.value = mudo ? 0 : 1; salida.connect(audio.destination);
+    }
+    audio.resume();
+  }
+  function crujido(dura) {
+    if (!audio) return;
+    const largo = Math.floor(audio.sampleRate * dura), buf = audio.createBuffer(1, largo, audio.sampleRate);
+    const d = buf.getChannelData(0);
+    let golpe = 0;
+    for (let i = 0; i < largo; i++) {
+      if (Math.random() < 0.0016) golpe = azar(0.2, 1);
+      golpe *= 0.996;
+      d[i] = azar(-1, 1) * golpe;
+    }
+    const f = audio.createBufferSource(), filtro = audio.createBiquadFilter(), g = audio.createGain();
+    f.buffer = buf; filtro.type = "highpass"; filtro.frequency.value = 1600; g.gain.value = 0.22;
+    f.connect(filtro).connect(g).connect(salida); f.start();
+  }
+  const MELODIA = [0, 4, 7, 9, 12, 9, 7, 4, 2, 7, 9, 14, 12, 9, 7, null];
+  setInterval(() => {
+    if (!audio || !abierto || mudo) return;
+    const n = MELODIA[nota++ % MELODIA.length];
+    if (n === null) return;
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.type = "sine"; o.frequency.value = 523.25 * Math.pow(2, n / 12);
+    g.gain.setValueAtTime(0.09, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 1.1);
+    o.connect(g).connect(salida); o.start(t); o.stop(t + 1.15);
+  }, 340);
+
+  // ---------- 5. ANIMACIÓN ----------
+  const ayuda = document.getElementById("ayuda"), botones = document.getElementById("botones");
+  let abierto = false, destino = 0, desde = 0, inicio = null;
+  let T = 0, antes = 0, tBrinco = -9, abrazoHecho = -1;
+
+  const tirones = p => {                   // se abre a tirones, como con las manos
+    const k = Math.min(Math.floor(p * 4), 3);
+    return (k + suave(p * 4 - k)) / 4;
+  };
+
+  function cuadro(ahora) {
+    const s = ahora / 1000, dt = Math.min(s - antes, 0.05);
+    antes = s;
+    if (inicio !== null) {
+      const p = limitar((ahora - inicio) / (destino ? 3400 : 1200));
+      avance = mezcla(desde, destino, destino ? tirones(p) : suave(p));
+      if (p === 1) {
+        inicio = null;
+        if (destino) {
+          abierto = true; T = 0; abrazoHecho = -1;
+          botones.classList.add("visible");
+          lanzar(70, ancho / 2, alto * 0.45, 520, false);
+        } else { noche = 0; T = 0; dibujar(0); ayuda.textContent = "Toca el papelito"; }
+      }
+    }
+    if (abierto) {
+      T += dt;
+      const b = (s - tBrinco) / 0.55;
+      brinco = b >= 0 && b < 1 ? Math.sin(b * Math.PI) : 0;
+      dibujar(T);
+      const vuelta = Math.floor(T / VUELTA);
+      if (T % VUELTA > 11.2 && abrazoHecho !== vuelta) {
+        abrazoHecho = vuelta;
+        lanzar(40, ancho / 2, alto * 0.42, 430, true);
+      }
+    }
+    pintarPapel(s);
+    pintarParticulas(dt);
+    requestAnimationFrame(cuadro);
+  }
+
+  lienzo.addEventListener("pointerdown", e => {
+    if (inicio !== null) return;
+    prepararAudio();
+    if (!abierto) {                        // abrir
+      ayuda.textContent = ""; desde = avance; destino = 1; inicio = performance.now(); crujido(3.3);
+    } else {                               // tocar el papel: brincan y salen corazones
+      tBrinco = performance.now() / 1000;
+      lanzar(14, e.clientX, e.clientY, 300, true);
+    }
+  });
+  document.getElementById("arrugar").addEventListener("click", () => {
+    if (inicio !== null) return;
+    abierto = false; botones.classList.remove("visible");
+    desde = avance; destino = 0; inicio = performance.now(); crujido(1.2);
+  });
+  document.getElementById("sonido").addEventListener("click", e => {
+    mudo = !mudo;
+    if (salida) salida.gain.value = mudo ? 0 : 1;
+    e.target.textContent = mudo ? "Activar sonido" : "Silenciar";
+  });
+
+  window.addEventListener("resize", medir);
+  medir();
+  dibujar(0);
+  requestAnimationFrame(cuadro);
+</script>
+</body>
+</html>
